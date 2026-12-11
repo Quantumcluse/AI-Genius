@@ -47,7 +47,7 @@ A production-style Node.js + Express backend project for university assignment f
 ## Project Structure
 
 ```
-AI-Genius-Security-System/
+AI-Genius/
 ├── controllers/
 │   ├── authController.js          # Authentication logic
 │   └── aiController.js            # AI feature logic
@@ -84,7 +84,8 @@ AI-Genius-Security-System/
 
 1. **Clone the repository**
    ```bash
-   cd AI-Genius-Security-System
+   git clone https://github.com/Quantumcluse/AI-Genius.git
+   cd AI-Genius
    ```
 
 2. **Install dependencies**

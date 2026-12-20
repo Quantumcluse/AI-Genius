@@ -1,18 +1,13 @@
 import mongoose from "mongoose";
 
 /**
- * Connect to MongoDB database
- * @returns {Promise<void>}
+ * Connect to MongoDB.
+ * @param {string} uri - Connection string. It may contain a password, so it is never logged.
  */
-const connectDB = async () => {
-  try {
-    const conn = await mongoose.connect(process.env.MONGO_URI);
-    console.log(`✓ MongoDB connected: ${conn.connection.host}`);
-    return conn;
-  } catch (error) {
-    console.error(`✗ MongoDB connection error: ${error.message}`);
-    throw error;
-  }
+const connectDB = async (uri) => {
+  if (!uri) throw new Error("MONGO_URI must be set");
+  const { connection } = await mongoose.connect(uri);
+  console.log(`MongoDB connected: ${connection.host}`);
 };
 
 export default connectDB;

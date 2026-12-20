@@ -1,5 +1,7 @@
 import mongoose from "mongoose";
-import bcryptjs from "bcryptjs";
+import bcrypt from "bcryptjs";
+
+export const ROLES = ["Admin", "Premium_User", "Free_User"];
 
 const userSchema = new mongoose.Schema(
   {
@@ -8,86 +10,35 @@ const userSchema = new mongoose.Schema(
       required: [true, "Please provide an email"],
       unique: true,
       lowercase: true,
-      match: [
-        /^\w+([.-]?\w+)*@\w+([.-]?\w+)*(\.\w{2,3})+$/,
-        "Please provide a valid email",
-      ],
+      trim: true,
+      maxlength: 254,
+      match: [/^[^\s@]+@[^\s@]+\.[^\s@]+$/, "Please provide a valid email"],
     },
     password: {
       type: String,
       required: [true, "Please provide a password"],
-      minlength: 6,
-      select: false, // Don't return password by default
+      minlength: 8,
+      maxlength: 72, // bcrypt ignores everything after 72 bytes
+      select: false,
     },
-    role: {
-      type: String,
-      enum: ["Admin", "Premium_User", "Free_User"],
-      default: "Free_User",
-    },
-    refreshTokens: {
-      type: [String],
+    role: { type: String, enum: ROLES, default: "Free_User" },
+    sessions: {
+      type: [{ _id: false, tokenHash: String, expiresAt: Date }],
       default: [],
+      select: false,
     },
   },
-  {
-    timestamps: true,
-  }
+  { timestamps: true }
 );
 
-/**
- * Hash password before saving user document
- * Only hash if password is modified or new
- */
-userSchema.pre("save", async function (next) {
-  // Only hash if password is new or modified
-  if (!this.isModified("password")) {
-    return next();
-  }
-
-  try {
-    // Generate salt and hash password
-    const salt = await bcryptjs.genSalt(10);
-    this.password = await bcryptjs.hash(this.password, salt);
-    next();
-  } catch (error) {
-    next(error);
+userSchema.pre("save", async function () {
+  if (this.isModified("password")) {
+    this.password = await bcrypt.hash(this.password, 10);
   }
 });
 
-/**
- * Compare password with hashed password
- * @param {string} enteredPassword - Password to compare
- * @returns {Promise<boolean>}
- */
-userSchema.methods.matchPassword = async function (enteredPassword) {
-  return await bcryptjs.compare(enteredPassword, this.password);
-};
-
-/**
- * Add refresh token to user's token array
- * @param {string} token - Refresh token to add
- */
-userSchema.methods.addRefreshToken = function (token) {
-  if (!this.refreshTokens.includes(token)) {
-    this.refreshTokens.push(token);
-  }
-};
-
-/**
- * Remove refresh token from user's token array
- * @param {string} token - Refresh token to remove
- */
-userSchema.methods.removeRefreshToken = function (token) {
-  this.refreshTokens = this.refreshTokens.filter((t) => t !== token);
-};
-
-/**
- * Check if token exists in user's token array
- * @param {string} token - Token to check
- * @returns {boolean}
- */
-userSchema.methods.hasRefreshToken = function (token) {
-  return this.refreshTokens.includes(token);
+userSchema.methods.matchPassword = function (enteredPassword) {
+  return bcrypt.compare(enteredPassword, this.password);
 };
 
 const User = mongoose.model("User", userSchema);

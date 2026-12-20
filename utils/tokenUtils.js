@@ -1,58 +1,41 @@
+import { createHash, randomUUID } from "node:crypto";
 import jwt from "jsonwebtoken";
 
-/**
- * Generate access token with 15 minute expiration
- * @param {string} userId - User ID
- * @param {string} email - User email
- * @param {string} role - User role
- * @returns {string} Access token
- */
-export const generateAccessToken = (userId, email, role) => {
-  const payload = {
-    id: userId,
-    email,
-    role,
-  };
-
-  const token = jwt.sign(payload, process.env.JWT_SECRET, {
-    expiresIn: process.env.ACCESS_TOKEN_EXPIRES || "15m",
-  });
-
-  return token;
-};
+const ALGORITHM = "HS256";
 
 /**
- * Generate refresh token with 7 day expiration
- * @param {string} userId - User ID
- * @param {string} email - User email
- * @param {string} role - User role
- * @returns {string} Refresh token
+ * Creates and checks tokens. Access and refresh tokens use different secrets,
+ * so one can never be used in place of the other.
  */
-export const generateRefreshToken = (userId, email, role) => {
-  const payload = {
-    id: userId,
-    email,
-    role,
-  };
+export const createTokenService = ({ accessSecret, refreshSecret, accessMinutes, refreshDays }) => ({
+  signAccess: (user) =>
+    jwt.sign({ email: user.email, role: user.role }, accessSecret, {
+      algorithm: ALGORITHM,
+      subject: String(user._id),
+      expiresIn: accessMinutes * 60,
+    }),
 
-  const token = jwt.sign(payload, process.env.JWT_SECRET, {
-    expiresIn: process.env.REFRESH_TOKEN_EXPIRES || "7d",
-  });
+  /** The random id makes every refresh token unique, even within one second. */
+  signRefresh: (user) =>
+    jwt.sign({}, refreshSecret, {
+      algorithm: ALGORITHM,
+      subject: String(user._id),
+      jwtid: randomUUID(),
+      expiresIn: refreshDays * 24 * 60 * 60,
+    }),
 
-  return token;
-};
+  /** Both return the payload, or null if the token is invalid or expired. */
+  verifyAccess: (token) => verify(token, accessSecret),
+  verifyRefresh: (token) => verify(token, refreshSecret),
+});
 
-/**
- * Verify JWT token
- * @param {string} token - Token to verify
- * @returns {object} Decoded token payload
- * @throws {Error} If token is invalid or expired
- */
-export const verifyToken = (token) => {
+const verify = (token, secret) => {
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    return decoded;
-  } catch (error) {
-    throw new Error(`Token verification failed: ${error.message}`);
+    return jwt.verify(token, secret, { algorithms: [ALGORITHM] });
+  } catch {
+    return null;
   }
 };
+
+/** Only this hash is stored, so a leaked database contains no usable tokens. */
+export const hashToken = (token) => createHash("sha256").update(token).digest("hex");

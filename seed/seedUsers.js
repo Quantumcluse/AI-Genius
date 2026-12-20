@@ -1,57 +1,28 @@
+import "dotenv/config";
 import mongoose from "mongoose";
-import dotenv from "dotenv";
-import User from "../models/User.js";
 import connectDB from "../config/db.js";
-
-dotenv.config();
+import User from "../models/User.js";
 
 /**
- * Seed database with test users
- * Run: npm run seed
+ * Creates or resets the three demo users. Other users are left alone.
+ * The passwords are public, so this must never run against a real database.
  */
-const seedUsers = async () => {
-  try {
-    // Connect to database
-    await connectDB();
+const demoUsers = [
+  { email: "admin@example.com", password: "Admin-demo-1", role: "Admin" },
+  { email: "premium@example.com", password: "Premium-demo-1", role: "Premium_User" },
+  { email: "free@example.com", password: "Free-demo-1", role: "Free_User" },
+];
 
-    // Clear existing users
-    await User.deleteMany({});
-    console.log("✓ Cleared existing users");
-
-    // Create seed users
-    const users = await User.create([
-      {
-        email: "admin@aigenius.com",
-        password: "Admin123",
-        role: "Admin",
-      },
-      {
-        email: "premium@aigenius.com",
-        password: "Premium123",
-        role: "Premium_User",
-      },
-      {
-        email: "free@aigenius.com",
-        password: "Free123",
-        role: "Free_User",
-      },
-    ]);
-
-    console.log("✓ Users seeded successfully:");
-    users.forEach((user) => {
-      console.log(`  - ${user.email} (${user.role})`);
-    });
-
-    // Disconnect from database
-    await mongoose.disconnect();
-    console.log("✓ Database disconnected");
-
-    process.exit(0);
-  } catch (error) {
-    console.error("✗ Error seeding database:", error.message);
-    process.exit(1);
+try {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("demo users have public passwords and cannot be created in production");
   }
-};
-
-// Run seed function
-seedUsers();
+  await connectDB(process.env.MONGO_URI);
+  await User.deleteMany({ email: { $in: demoUsers.map((user) => user.email) } });
+  for (const user of await User.create(demoUsers)) console.log(`${user.email} (${user.role})`);
+} catch (error) {
+  console.error(`Seeding failed: ${error.message}`);
+  process.exitCode = 1;
+} finally {
+  await mongoose.disconnect();
+}

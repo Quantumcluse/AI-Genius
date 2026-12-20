@@ -1,30 +1,23 @@
 import express from "express";
-import { login, refresh, logout } from "../controllers/authController.js";
+import { rateLimit } from "express-rate-limit";
+import { createAuthController } from "../controllers/authController.js";
 
-const router = express.Router();
+export const createAuthRoutes = (config, tokens) => {
+  const { login, refresh, logout } = createAuthController(config, tokens);
+  const router = express.Router();
 
-/**
- * Login endpoint
- * POST /api/auth/login
- * Body: { email, password }
- * Returns: { success, accessToken }
- */
-router.post("/login", login);
+  // Only failed logins count, so normal use is never blocked.
+  const loginLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: config.loginAttempts,
+    skipSuccessfulRequests: true,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, message: "Too many login attempts. Try again later." },
+  });
 
-/**
- * Refresh access token endpoint
- * POST /api/auth/refresh
- * Cookie: refreshToken
- * Returns: { success, accessToken }
- */
-router.post("/refresh", refresh);
-
-/**
- * Logout endpoint
- * POST /api/auth/logout
- * Cookie: refreshToken
- * Returns: { success, message }
- */
-router.post("/logout", logout);
-
-export default router;
+  router.post("/login", loginLimiter, login);
+  router.post("/refresh", refresh);
+  router.post("/logout", logout);
+  return router;
+};

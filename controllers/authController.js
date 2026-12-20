@@ -1,149 +1,98 @@
 import asyncHandler from "express-async-handler";
+import bcrypt from "bcryptjs";
 import User from "../models/User.js";
-import { generateAccessToken, generateRefreshToken, verifyToken } from "../utils/tokenUtils.js";
+import { hashToken } from "../utils/tokenUtils.js";
 
-/**
- * Login user and generate tokens
- * POST /api/auth/login
- * @param {Object} req - Express request object
- * @param {Object} res - Express response object
- */
-export const login = asyncHandler(async (req, res) => {
-  const { email, password } = req.body;
+const COOKIE = "refreshToken";
+const MAX_SESSIONS = 5;
 
-  // Validate email and password
-  if (!email || !password) {
-    return res.status(400).json({
-      success: false,
-      message: "Please provide an email and password",
-    });
-  }
+// Compared against when the email is unknown, so both cases take the same time.
+const DUMMY_HASH = bcrypt.hashSync("no-such-user", 10);
 
-  // Find user and include password field (normally excluded)
-  const user = await User.findOne({ email }).select("+password");
+const unauthorized = (res, message) => res.status(401).json({ success: false, message });
 
-  if (!user) {
-    return res.status(401).json({
-      success: false,
-      message: "Invalid credentials",
-    });
-  }
-
-  // Check if password matches
-  const isPasswordCorrect = await user.matchPassword(password);
-
-  if (!isPasswordCorrect) {
-    return res.status(401).json({
-      success: false,
-      message: "Invalid credentials",
-    });
-  }
-
-  // Generate tokens
-  const accessToken = generateAccessToken(user._id, user.email, user.role);
-  const refreshToken = generateRefreshToken(user._id, user.email, user.role);
-
-  // Store refresh token in database
-  user.addRefreshToken(refreshToken);
-  await user.save();
-
-  // Set refresh token in httpOnly cookie
-  res.cookie("refreshToken", refreshToken, {
+export const createAuthController = (config, tokens) => {
+  const lifetime = config.refreshDays * 24 * 60 * 60 * 1000;
+  const cookieOptions = {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: config.production,
     sameSite: "strict",
-    maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
-  });
+    path: "/api/auth",
+  };
 
-  return res.status(200).json({
-    success: true,
-    accessToken,
-  });
-});
+  /** Creates a refresh token, sets the cookie and returns what to store. */
+  const openSession = (res, user) => {
+    const token = tokens.signRefresh(user);
+    res.cookie(COOKIE, token, { ...cookieOptions, maxAge: lifetime });
+    return { tokenHash: hashToken(token), expiresAt: new Date(Date.now() + lifetime) };
+  };
 
-/**
- * Refresh access token using refresh token from cookie
- * POST /api/auth/refresh
- * @param {Object} req - Express request object
- * @param {Object} res - Express response object
- */
-export const refresh = asyncHandler(async (req, res) => {
-  const refreshToken = req.cookies.refreshToken;
+  /** POST /api/auth/login */
+  const login = asyncHandler(async (req, res) => {
+    const { email, password } = req.body ?? {};
 
-  // Check if refresh token exists
-  if (!refreshToken) {
-    return res.status(401).json({
-      success: false,
-      message: "No refresh token provided",
-    });
-  }
-
-  try {
-    // Verify refresh token
-    const decoded = verifyToken(refreshToken);
-
-    // Find user
-    const user = await User.findById(decoded.id);
-
-    if (!user) {
-      return res.status(401).json({
-        success: false,
-        message: "User not found",
-      });
+    // Objects such as {"$ne": null} must never reach the database query.
+    if (typeof email !== "string" || typeof password !== "string" || !email || !password) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Please provide an email and password" });
     }
 
-    // Check if refresh token exists in user's token array
-    if (!user.hasRefreshToken(refreshToken)) {
-      return res.status(401).json({
-        success: false,
-        message: "Refresh token is not valid",
-      });
-    }
-
-    // Generate new access token
-    const newAccessToken = generateAccessToken(
-      user._id,
-      user.email,
-      user.role
+    const user = await User.findOne({ email: email.trim().toLowerCase() }).select(
+      "+password +sessions"
     );
+    const matches = user
+      ? await user.matchPassword(password)
+      : await bcrypt.compare(password, DUMMY_HASH);
+    if (!user || !matches) return unauthorized(res, "Invalid credentials");
 
-    return res.status(200).json({
-      success: true,
-      accessToken: newAccessToken,
-    });
-  } catch (error) {
-    return res.status(401).json({
-      success: false,
-      message: "Refresh token is not valid",
-    });
-  }
-});
+    const current = user.sessions.filter((session) => session.expiresAt > new Date());
+    user.sessions = [...current, openSession(res, user)].slice(-MAX_SESSIONS);
+    await user.save();
 
-/**
- * Logout user and remove refresh token
- * POST /api/auth/logout
- * @param {Object} req - Express request object
- * @param {Object} res - Express response object
- */
-export const logout = asyncHandler(async (req, res) => {
-  const refreshToken = req.cookies.refreshToken;
-
-  if (refreshToken) {
-    // Find user and remove refresh token from database
-    const decoded = verifyToken(refreshToken);
-    const user = await User.findById(decoded.id);
-
-    if (user) {
-      user.removeRefreshToken(refreshToken);
-      await user.save();
-    }
-  }
-
-  // Clear cookie
-  res.clearCookie("refreshToken");
-
-  return res.status(200).json({
-    success: true,
-    message: "Logged out successfully",
+    return res.status(200).json({ success: true, accessToken: tokens.signAccess(user) });
   });
-});
+
+  /**
+   * POST /api/auth/refresh
+   * Each refresh token works once and is replaced by a new one. If an old one
+   * comes back, it was copied, so every session of that user is closed.
+   */
+  const refresh = asyncHandler(async (req, res) => {
+    const token = req.cookies[COOKIE];
+    const payload = typeof token === "string" ? tokens.verifyRefresh(token) : null;
+    if (!payload) return unauthorized(res, "Refresh token is not valid");
+
+    const tokenHash = hashToken(token);
+    // One atomic step, so two requests at once cannot both use the token.
+    const user = await User.findOneAndUpdate(
+      { _id: payload.sub, "sessions.tokenHash": tokenHash },
+      { $pull: { sessions: { tokenHash } } },
+      { returnDocument: "after" }
+    );
+    if (!user) {
+      await User.updateOne({ _id: payload.sub }, { $set: { sessions: [] } });
+      res.clearCookie(COOKIE, cookieOptions);
+      return unauthorized(res, "Refresh token is not valid");
+    }
+
+    await User.updateOne({ _id: user._id }, { $push: { sessions: openSession(res, user) } });
+    return res.status(200).json({ success: true, accessToken: tokens.signAccess(user) });
+  });
+
+  /** POST /api/auth/logout. Succeeds even if the session has already ended. */
+  const logout = asyncHandler(async (req, res) => {
+    const token = req.cookies[COOKIE];
+    const payload = typeof token === "string" ? tokens.verifyRefresh(token) : null;
+    if (payload) {
+      await User.updateOne(
+        { _id: payload.sub },
+        { $pull: { sessions: { tokenHash: hashToken(token) } } }
+      );
+    }
+    res.clearCookie(COOKIE, cookieOptions);
+    return res.status(200).json({ success: true, message: "Logged out successfully" });
+  });
+
+  return { login, refresh, logout };
+};

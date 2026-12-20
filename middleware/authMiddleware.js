@@ -1,39 +1,15 @@
-import asyncHandler from "express-async-handler";
-import { verifyToken } from "../utils/tokenUtils.js";
-
 /**
- * Middleware to protect routes requiring authentication
- * Verifies JWT token from Authorization header
- * Attaches decoded user data to req.user
+ * Lets a request through only with a valid access token in the Authorization
+ * header, and puts its user on req.user.
  */
-export const protect = asyncHandler(async (req, res, next) => {
-  let token;
-
-  // Check for token in Authorization header
-  if (
-    req.headers.authorization &&
-    req.headers.authorization.startsWith("Bearer")
-  ) {
-    token = req.headers.authorization.split(" ")[1];
+export const createProtect = (tokens) => (req, res, next) => {
+  const [scheme, token] = (req.headers.authorization ?? "").split(" ");
+  const payload = scheme === "Bearer" && token ? tokens.verifyAccess(token) : null;
+  if (!payload) {
+    return res
+      .status(401)
+      .json({ success: false, message: "Not authorized to access this route" });
   }
-
-  // Make sure token exists
-  if (!token) {
-    return res.status(401).json({
-      success: false,
-      message: "Not authorized to access this route",
-    });
-  }
-
-  try {
-    // Verify token
-    const decoded = verifyToken(token);
-    req.user = decoded;
-    next();
-  } catch (error) {
-    return res.status(401).json({
-      success: false,
-      message: "Not authorized to access this route",
-    });
-  }
-});
+  req.user = { id: payload.sub, email: payload.email, role: payload.role };
+  return next();
+};
